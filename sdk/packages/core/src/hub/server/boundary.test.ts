@@ -2108,6 +2108,91 @@ describe("HubServerTransport boundaries", () => {
 		}
 	});
 
+	it("fails a capability request its connected owner never answers once its deadline passes", async () => {
+		vi.useFakeTimers();
+		try {
+			const transport = createTransport();
+			const ctx = getContext(transport);
+			await transport.handleCommand({
+				version: "v1",
+				requestId: "req-register",
+				command: "client.register",
+				clientId: "owner-client",
+				payload: { clientId: "owner-client", clientType: "cli" },
+			});
+			const events: HubEventEnvelope[] = [];
+			transport.subscribe("owner-client", (event) => events.push(event), {
+				sessionId: "session-1",
+			});
+
+			// The owner stays connected and never answers (#13380).
+			const unanswered = requestCapability(
+				ctx,
+				"session-1",
+				"hook.afterRun",
+				{},
+				"owner-client",
+				undefined,
+				1_000,
+			);
+			const unansweredFails = expect(unanswered).rejects.toThrow(
+				"The app running this task did not answer hook.afterRun within 1s.",
+			);
+			await vi.advanceTimersByTimeAsync(1_000);
+			await unansweredFails;
+			expect(ctx.pendingCapabilityRequests.size).toBe(0);
+			expect(
+				events.find((event) => event.event === "capability.resolved")?.payload,
+			).toMatchObject({
+				capabilityName: "hook.afterRun",
+				ok: false,
+				cancelled: true,
+			});
+
+			// An answer before the deadline wins and nothing is cancelled later.
+			events.length = 0;
+			const answered = requestCapability(
+				ctx,
+				"session-1",
+				"hook.afterRun",
+				{},
+				"owner-client",
+				undefined,
+				1_000,
+			);
+			const [requestId] = [...ctx.pendingCapabilityRequests.keys()];
+			await transport.handleCommand({
+				version: "v1",
+				requestId: "req-respond",
+				command: "capability.respond",
+				clientId: "owner-client",
+				payload: { requestId, ok: true, payload: { control: { stop: true } } },
+			});
+			await expect(answered).resolves.toEqual({ control: { stop: true } });
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(
+				events.filter(
+					(event) =>
+						event.event === "capability.resolved" &&
+						event.payload?.cancelled === true,
+				),
+			).toEqual([]);
+
+			// Without a deadline a request keeps waiting for its owner.
+			void requestCapability(
+				ctx,
+				"session-1",
+				"tool_executor.askQuestion",
+				{},
+				"owner-client",
+			);
+			await vi.advanceTimersByTimeAsync(60 * 60 * 1_000);
+			expect(ctx.pendingCapabilityRequests.size).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("fails capability requests to an owner that left the task but stays connected", async () => {
 		const capture = vi.fn();
 		const transport = createTransport({ telemetry: { capture } as never });

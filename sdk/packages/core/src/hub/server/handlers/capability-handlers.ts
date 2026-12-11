@@ -24,6 +24,18 @@ export const CAPABILITY_OWNER_GONE_MESSAGE =
 export const CAPABILITY_OWNER_RECONNECT_GRACE_MS = 7_000;
 
 /**
+ * Shown to the user when a run fails because the client that owns one of its
+ * capabilities stayed connected but never answered within the caller's
+ * deadline. Client ids stay in the hub log, not in this text.
+ */
+function capabilityTimedOutMessage(
+	capabilityName: string,
+	timeoutMs: number,
+): string {
+	return `The app running this task did not answer ${capabilityName} within ${Math.round(timeoutMs / 1000)}s.`;
+}
+
+/**
  * Requests that waited for their owner to reconnect, to deliver to that owner
  * now that it is subscribed again. Each is returned once.
  */
@@ -54,6 +66,7 @@ export async function requestCapability(
 	payload: Record<string, unknown>,
 	targetClientId: string,
 	onProgress?: (payload: Record<string, unknown>) => void,
+	timeoutMs?: number,
 ): Promise<Record<string, unknown> | undefined> {
 	const requestId = createSessionId("capreq_");
 	const startedAt = performance.now();
@@ -100,6 +113,19 @@ export async function requestCapability(
 			sessionId,
 		);
 		const connected = ctx.clients.has(targetClientId);
+		// Without a deadline, an owner that stays connected but never answers
+		// (#13380) leaves the run waiting until the client process is killed.
+		const deadline =
+			timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+				? setTimeout(() => {
+						cancelPendingCapabilityRequests(
+							ctx,
+							(request) => request.requestId === requestId,
+							capabilityTimedOutMessage(capabilityName, timeoutMs),
+						);
+					}, timeoutMs)
+				: undefined;
+		deadline?.unref?.();
 		// Registered before any waiting, so Stop (or a detach) cancels it
 		// whether it is waiting for the owner to reconnect or to answer.
 		ctx.pendingCapabilityRequests.set(requestId, {
@@ -109,6 +135,7 @@ export async function requestCapability(
 			onProgress,
 			undeliveredEvent: connected ? undefined : event,
 			resolve: (result) => {
+				clearTimeout(deadline);
 				logHubMessage(result.ok ? "info" : "warn", "capability.request.end", {
 					requestId,
 					sessionId,
@@ -145,6 +172,7 @@ export async function requestCapability(
 				const pending = ctx.pendingCapabilityRequests.get(requestId);
 				if (!pending?.undeliveredEvent) return;
 				ctx.pendingCapabilityRequests.delete(requestId);
+				clearTimeout(deadline);
 				reject(fail("disconnected"));
 			}, CAPABILITY_OWNER_RECONNECT_GRACE_MS);
 			return;
