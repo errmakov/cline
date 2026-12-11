@@ -90,6 +90,7 @@ export function ChatView(props: {
 			<ChatMessageList
 				ref={props.transcriptScrollRef}
 				entries={session.entries}
+				entriesStartIndex={session.entriesStartIndex}
 				isStreaming={session.isStreaming}
 				loadIndividualSubscriptionPlans={props.loadIndividualSubscriptionPlans}
 				uiMode={session.uiMode}

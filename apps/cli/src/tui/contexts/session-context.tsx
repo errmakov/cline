@@ -14,6 +14,8 @@ import { MAX_BUFFERED_LINES } from "../types";
 
 interface SessionContextValue {
 	entries: ChatEntry[];
+	/** Session-wide position of entries[0]; see TranscriptBuffer. */
+	entriesStartIndex: number;
 	isRunning: boolean;
 	isStreaming: boolean;
 	abortRequested: boolean;
@@ -69,6 +71,56 @@ export function nextUsageTokenDisplay(
 	return inputTokens > 0 ? inputTokens : previousTotalTokens;
 }
 
+/**
+ * The rendered transcript keeps only the newest MAX_BUFFERED_LINES entries.
+ * startIndex counts every entry that has left the front of the buffer, so
+ * startIndex + i identifies an entry for as long as it is buffered and is
+ * never reused for a different one. The transcript renders rows with this
+ * index as their key: keying by the array index instead remounts every row
+ * once the buffer is full, because each append shifts every entry down by
+ * one, which collapses an expanded thinking block the user is reading.
+ */
+export interface TranscriptBuffer {
+	entries: ChatEntry[];
+	startIndex: number;
+}
+
+function capTranscript(
+	entries: ChatEntry[],
+	startIndex: number,
+): TranscriptBuffer {
+	const dropped = Math.max(0, entries.length - MAX_BUFFERED_LINES);
+	return {
+		entries: dropped > 0 ? entries.slice(dropped) : entries,
+		startIndex: startIndex + dropped,
+	};
+}
+
+export function appendTranscriptEntry(
+	buffer: TranscriptBuffer,
+	entry: ChatEntry,
+): TranscriptBuffer {
+	return capTranscript([...buffer.entries, entry], buffer.startIndex);
+}
+
+export function replaceTranscriptEntries(
+	buffer: TranscriptBuffer,
+	entries: ChatEntry[],
+): TranscriptBuffer {
+	return capTranscript(entries, buffer.startIndex + buffer.entries.length);
+}
+
+// For updates that keep every entry at its position, so startIndex holds.
+function updateTranscriptEntries(
+	buffer: TranscriptBuffer,
+	update: (prev: ChatEntry[]) => ChatEntry[],
+): TranscriptBuffer {
+	const next = update(buffer.entries);
+	return next === buffer.entries
+		? buffer
+		: { entries: next, startIndex: buffer.startIndex };
+}
+
 export function SessionProvider(props: {
 	config: TuiProps["config"];
 	initialEntries?: ChatEntry[];
@@ -92,10 +144,15 @@ export function SessionProvider(props: {
 		onExit,
 	} = props;
 
-	const [entries, setEntries] = useState<ChatEntry[]>(() =>
-		initialEntries && initialEntries.length > MAX_BUFFERED_LINES
-			? initialEntries.slice(initialEntries.length - MAX_BUFFERED_LINES)
-			: (initialEntries ?? []),
+	const [transcript, setTranscript] = useState<TranscriptBuffer>(() =>
+		capTranscript(initialEntries ?? [], 0),
+	);
+	const entries = transcript.entries;
+	const setEntries = useCallback(
+		(update: (prev: ChatEntry[]) => ChatEntry[]) => {
+			setTranscript((prev) => updateTranscriptEntries(prev, update));
+		},
+		[],
 	);
 	const [isRunning, _setIsRunning] = useState(false);
 	const [isStreaming, setIsStreaming] = useState(false);
@@ -140,12 +197,7 @@ export function SessionProvider(props: {
 
 	const appendEntry = useCallback((entry: ChatEntry) => {
 		const stamped = entry.mode ? entry : { ...entry, mode: uiModeRef.current };
-		setEntries((prev) => {
-			const next = [...prev, stamped];
-			return next.length <= MAX_BUFFERED_LINES
-				? next
-				: next.slice(next.length - MAX_BUFFERED_LINES);
-		});
+		setTranscript((prev) => appendTranscriptEntry(prev, stamped));
 	}, []);
 
 	const updateLastEntry = useCallback(
@@ -157,7 +209,7 @@ export function SessionProvider(props: {
 				return next;
 			});
 		},
-		[],
+		[setEntries],
 	);
 
 	const updateEntry = useCallback(
@@ -172,7 +224,7 @@ export function SessionProvider(props: {
 				return changed ? next : prev;
 			});
 		},
-		[],
+		[setEntries],
 	);
 
 	const closeInlineStream = useCallback(() => {
@@ -193,7 +245,7 @@ export function SessionProvider(props: {
 			}
 			return prev;
 		});
-	}, []);
+	}, [setEntries]);
 
 	const toggleMode = useCallback(() => {
 		setUiMode(uiModeRef.current === "act" ? "plan" : "act");
@@ -220,7 +272,7 @@ export function SessionProvider(props: {
 	}, [onExit]);
 
 	const clearEntries = useCallback(() => {
-		setEntries([]);
+		setTranscript((prev) => replaceTranscriptEntries(prev, []));
 		setLastTotalTokens(0);
 		setLastTotalCost(0);
 	}, []);
@@ -241,15 +293,12 @@ export function SessionProvider(props: {
 	}, []);
 
 	const replaceEntries = useCallback((nextEntries: ChatEntry[]) => {
-		setEntries(
-			nextEntries.length > MAX_BUFFERED_LINES
-				? nextEntries.slice(nextEntries.length - MAX_BUFFERED_LINES)
-				: nextEntries,
-		);
+		setTranscript((prev) => replaceTranscriptEntries(prev, nextEntries));
 	}, []);
 
 	const value: SessionContextValue = {
 		entries,
+		entriesStartIndex: transcript.startIndex,
 		isRunning,
 		isStreaming,
 		abortRequested,

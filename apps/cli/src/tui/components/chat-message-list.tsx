@@ -20,6 +20,8 @@ export interface TranscriptScrollHandle {
 
 interface ChatMessageListProps {
 	entries: ChatEntry[];
+	/** Session-wide position of entries[0], so row keys survive trimming. */
+	entriesStartIndex?: number;
 	isStreaming?: boolean;
 	loadIndividualSubscriptionPlans?: () => Promise<ClineSubscriptionPlan[]>;
 	uiMode?: AgentMode;
@@ -95,7 +97,7 @@ export const ChatMessageList = forwardRef<
 		>
 			<box flexDirection="column" paddingX={1} paddingY={1} gap={1}>
 				{props.entries.map((entry, i) => {
-					const key = `${i}:${entry.kind}`;
+					const key = `${(props.entriesStartIndex ?? 0) + i}:${entry.kind}`;
 					// Single source of truth for the entry's mode: the glyph accent
 					// and the markdown accent must never diverge.
 					const entryMode = entry.mode ?? props.uiMode ?? "act";
